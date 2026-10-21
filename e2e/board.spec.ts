@@ -21,6 +21,54 @@ const CONTENT = {
   prob1: "board-problem-charlie",
 } as const;
 
+test("Try保存待ちは再送を防ぎ、保存後の再読み込みでも一枚だけ表示する", async ({ page }) => {
+  await loginViaMagicLink(page, TEST_EMAIL);
+  await page.goto(`/teams/${teamId}/retros/${retroId}`);
+  const content = "私が2026-10-26にレビュー依頼へ確認事項を追記する";
+  const lane = page.locator('[data-lane="TRY"]');
+  const input = lane.getByPlaceholder("Try を追加");
+  await input.fill(content);
+  await page.screenshot({ path: "e2e/__screens__/try-save-before.png", fullPage: true });
+
+  // サーバアクションを保留し、通信速度に依存せず保存待ちを確認する。
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let submissions = 0;
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    if (request.method() === "POST" && request.headers()["next-action"]) {
+      submissions += 1;
+      await gate;
+    }
+    await route.continue();
+  });
+  try {
+    await lane.getByRole("button", { name: "＋ 追加" }).click();
+    const saving = lane.getByRole("button", { name: "保存中…" });
+    await expect(saving).toBeDisabled();
+    await expect(input).toHaveAttribute("readonly", "");
+    await expect(input).toHaveValue(content);
+    await expect(lane.getByRole("status")).toHaveText("Tryの付箋を保存しています。完了までお待ちください。");
+    // 実際のポインター入力を繰り返しても、disabledボタンは送信しない。
+    const bounds = await saving.boundingBox();
+    if (!bounds) throw new Error("保存ボタンが見つかりません");
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.screenshot({ path: "e2e/__screens__/try-save-pending.png", fullPage: true });
+  } finally {
+    release();
+  }
+  await expect(lane.locator("[data-note-id]")).toHaveCount(1);
+  await expect(lane.getByRole("button", { name: "＋ 追加" })).toBeEnabled();
+  await expect(lane.getByRole("status")).toBeEmpty();
+  expect(submissions).toBe(1);
+  await page.unroute("**/*");
+  await page.reload();
+  await expect(lane.locator("[data-note-id]")).toHaveCount(1);
+  await expect(lane.locator("[data-note-id] > div > div > p")).toHaveText(content);
+  expect(await prisma.note.count({ where: { retrospectiveId: retroId, kind: "TRY", content } })).toBe(1);
+  await page.screenshot({ path: "e2e/__screens__/try-save-after.png", fullPage: true });
+});
+
 test.beforeAll(async () => {
   // 前回残骸の掃除
   await prisma.team.deleteMany({ where: { name: TEAM_NAME } });

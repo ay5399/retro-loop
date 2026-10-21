@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useOptimistic, useState, useTransition } from "react";
+import { useFormStatus } from "react-dom";
 import {
   DndContext,
   DragOverlay,
@@ -584,18 +585,37 @@ function Lane({
       </SortableContext>
 
       <form action={add} className="flex flex-col gap-2">
-        <textarea
-          name="content"
-          required
-          rows={2}
-          placeholder={`${column.label} を追加`}
-          className="field"
-        />
-        <button type="submit" className="btn btn-ghost btn-sm self-start">
-          ＋ 追加
-        </button>
+        <NoteComposer label={column.label} />
       </form>
     </section>
+  );
+}
+
+// 親フォームの送信状態を参照し、保存待ちの再送と入力の消失を防ぐ。
+function NoteComposer({ label }: { label: string }) {
+  const { pending } = useFormStatus();
+  return (
+    <>
+      <textarea
+        name="content"
+        required
+        rows={2}
+        placeholder={`${label} を追加`}
+        aria-label={`${label} を追加`}
+        readOnly={pending}
+        className="field"
+      />
+      <button
+        type="submit"
+        disabled={pending}
+        className="btn btn-ghost btn-sm self-start disabled:cursor-wait disabled:opacity-60"
+      >
+        {pending ? "保存中…" : "＋ 追加"}
+      </button>
+      <span role="status" className={pending ? "text-xs text-muted" : "sr-only"}>
+        {pending ? `${label}の付箋を保存しています。完了までお待ちください。` : ""}
+      </span>
+    </>
   );
 }
 
