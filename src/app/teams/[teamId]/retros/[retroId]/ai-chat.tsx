@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
+import { ConfirmedTry } from "./confirmed-try";
 
 // ふりかえり画面に併設するAIチャットアシスタント（ストリーミング表示）。
 // Vercel AI SDK の useChat と /api/chat を接続する。
@@ -20,13 +21,16 @@ const TOOL_LABELS: Record<string, string> = {
   flagRecurringIssues: "前回までの積み残しを確認中…",
 };
 
-export function AiChat({ teamId, retroId, ownProblems = [] }: {
+export function AiChat({ teamId, retroId, ownerLabel = "本人", ownProblems = [] }: {
   teamId: string;
   retroId: string;
+  ownerLabel?: string;
   ownProblems?: { id: string; content: string }[];
 }) {
   const [input, setInput] = useState("");
   const [problemId, setProblemId] = useState("");
+  const [sourceProblem, setSourceProblem] = useState<{ id: string; content: string } | null>(null);
+  const [consultationSent, setConsultationSent] = useState(false);
   const { messages, sendMessage, status } = useChat({
     transport: new DefaultChatTransport({
       api: "/api/chat",
@@ -39,6 +43,7 @@ export function AiChat({ teamId, retroId, ownProblems = [] }: {
   function submit(text: string) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
+    if (sourceProblem) setConsultationSent(true);
     sendMessage({ text: trimmed });
     setInput("");
   }
@@ -50,7 +55,7 @@ export function AiChat({ teamId, retroId, ownProblems = [] }: {
           <>
             <label className="block text-sm" htmlFor="consultation-problem">自分のProblemから相談する</label>
             <select id="consultation-problem" className="field w-full" value={problemId}
-              onChange={(e) => setProblemId(e.target.value)} disabled={busy}>
+              onChange={(e) => setProblemId(e.target.value)} disabled={busy || !!sourceProblem}>
               <option value="">Problemを選択</option>
               {ownProblems.map((problem) => <option key={problem.id} value={problem.id}>{problem.content}</option>)}
             </select>
@@ -58,6 +63,8 @@ export function AiChat({ teamId, retroId, ownProblems = [] }: {
               onClick={() => {
                 const problem = ownProblems.find((p) => p.id === problemId);
                 if (!problem) return;
+                setSourceProblem({ ...problem });
+                setConsultationSent(false);
                 const draft = `自分のProblem：\n${problem.content}\n\n自分が実行するアクションを一つ考えたいです。行動・担当・日付の未確定項目は補完せず、私に質問してください。保存前に内容を確認したいです。`;
                 setInput((current) => current ? `${current}\n\n${draft}` : draft);
                 setProblemId("");
@@ -160,6 +167,10 @@ export function AiChat({ teamId, retroId, ownProblems = [] }: {
           {busy ? "応答中…" : "送信"}
         </button>
       </form>
+      {sourceProblem && <ConfirmedTry key={sourceProblem.id} teamId={teamId} retroId={retroId}
+        problem={sourceProblem.content} ownerLabel={ownerLabel}
+        busy={busy} ready={consultationSent && status === "ready" && messages.at(-1)?.role === "assistant"}
+        onReset={() => { setSourceProblem(null); setProblemId(""); }} />}
     </div>
   );
 }
