@@ -21,11 +21,12 @@ const TOOL_LABELS: Record<string, string> = {
   flagRecurringIssues: "前回までの積み残しを確認中…",
 };
 
-export function AiChat({ teamId, retroId, ownerLabel = "本人", ownProblems = [] }: {
+export function AiChat({ teamId, retroId, ownerLabel = "本人", ownProblems = [], ownTries = [] }: {
   teamId: string;
   retroId: string;
   ownerLabel?: string;
   ownProblems?: { id: string; content: string }[];
+  ownTries?: { id: string; content: string }[];
 }) {
   const [input, setInput] = useState("");
   const [problemId, setProblemId] = useState("");
@@ -168,7 +169,7 @@ export function AiChat({ teamId, retroId, ownerLabel = "本人", ownProblems = [
         </button>
       </form>
       {sourceProblem && <ConfirmedTry key={sourceProblem.id} teamId={teamId} retroId={retroId}
-        problem={sourceProblem.content} ownerLabel={ownerLabel}
+        problem={sourceProblem.content} ownerLabel={ownerLabel} ownTries={ownTries}
         busy={busy} ready={consultationSent && status === "ready" && messages.at(-1)?.role === "assistant"}
         onReset={() => { setSourceProblem(null); setProblemId(""); }} />}
     </div>

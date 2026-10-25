@@ -54,25 +54,15 @@ function retroUrl() {
   return `/teams/${teamId}/retros/${retroId}`;
 }
 
-// Copy this scenario to the unchanged revision on the disposable runner for a
-// genuine before image. It uses only the existing manual Try workflow.
-test("比較用：同じ本人回答をTryへ手動転記する", async ({ page }) => {
-  await loginViaMagicLink(page, MEMBER_EMAIL);
-  await page.goto(retroUrl());
-  await page.locator("[data-chat-input]").fill("自分のProblem：レビュー待ちが長かった。私は2026-11-02にレビュー依頼へ確認事項を書くことにします。");
-  await page.locator("[data-chat-send]").click();
-  await expect.poll(() => assistantReplyReady(page), { timeout: 45_000 }).toBe(true);
-  await expect(page.locator("[data-chat-input]")).toBeEnabled();
-  await page.getByPlaceholder("Try を追加").fill(`行動：レビュー依頼へ確認事項を書く\n担当（本人）：${MEMBER_EMAIL}\n日付：2026-11-02\n元Problem：レビュー待ちが長かった`);
-  await page.screenshot({ path: "e2e/__screens__/confirmed-try-baseline.png", fullPage: true });
-});
-
 test("本人の確認・修正後だけTryに保存し、再表示する", async ({ page }) => {
+  // Retry-safe even when the previous attempt saved before its final assertion failed.
+  await prisma.note.deleteMany({ where: { retrospectiveId: retroId, kind: "TRY", content: { startsWith: "行動：レビュー依頼へ確認事項を書く\n" } } });
   await loginViaMagicLink(page, MEMBER_EMAIL);
   await page.goto(retroUrl());
   await expect(page.getByLabel("自分のProblemから相談する").locator("option")).toHaveText(["Problemを選択", "レビュー待ちが長かった"]);
   await page.getByLabel("自分のProblemから相談する").selectOption({ label: "レビュー待ちが長かった" });
   await page.getByRole("button", { name: "相談文の下書きに追加" }).click();
+  await page.screenshot({ path: "e2e/__screens__/confirmed-try-proposal-start.png", fullPage: true });
   const card = page.locator("[data-confirmed-try]");
   await expect(card.getByRole("button", { name: "自分のアクションを確認" })).toBeDisabled();
   await page.locator("[data-chat-input]").fill("自分のProblem：レビュー待ちが長かった。私は2026-11-02にレビュー依頼へ確認事項を書くことにします。");
@@ -86,12 +76,24 @@ test("本人の確認・修正後だけTryに保存し、再表示する", async
   await expect(action).toHaveValue("");
   await expect(date).toHaveValue("");
   await expect(save).toBeDisabled();
+  // Action alone fits; metadata pushes the combined note over the prototype cap.
+  await action.fill("あ".repeat(19_999));
+  await date.fill("2026-11-02");
+  await expect(card.getByRole("alert")).toContainText("20,000文字以内");
+  await expect(card.getByRole("checkbox")).toBeDisabled();
+  await expect(save).toBeDisabled();
   await action.fill("レビュー依頼を改善する");
   await date.fill("2026-11-02");
   await expect(save).toBeDisabled();
   await card.getByRole("checkbox").check();
   await action.fill("レビュー依頼へ確認事項を書く");
   await expect(card.getByRole("checkbox")).not.toBeChecked();
+  // Force an invalid calendar date past native date-input sanitization to check the card guard.
+  await date.evaluate((element) => { (element as HTMLInputElement).type = "text"; });
+  await date.fill("2026-02-30");
+  await expect(save).toBeDisabled();
+  await expect(card.getByRole("checkbox")).toBeDisabled();
+  await date.evaluate((element) => { (element as HTMLInputElement).type = "date"; });
   await date.fill("");
   await expect(save).toBeDisabled();
   await date.fill("2026-11-02");
@@ -105,14 +107,32 @@ test("本人の確認・修正後だけTryに保存し、再表示する", async
   await save.click();
   await expect(card.getByRole("alert")).toBeVisible();
   await expect(action).toHaveValue("レビュー依頼へ確認事項を書く");
+  await expect(date).toHaveValue("2026-11-02");
   await expect(card.getByRole("status")).toHaveCount(0);
   await page.unroute("**/*");
+  // Hold the action response: a submitted request is not persistence evidence.
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+  await page.route("**/*", async (route) => {
+    if (route.request().headers()["next-action"]) await saveGate;
+    await route.continue();
+  });
   await save.click({ clickCount: 2 });
+  await expect(card.getByRole("button", { name: "保存中…" })).toBeDisabled();
+  await expect(card.getByRole("status")).toHaveCount(0);
+  await expect(action).toBeDisabled();
+  releaseSave();
   await expect(card.getByRole("status")).toContainText("共有Tryに保存しました");
-  const content = `行動：レビュー依頼へ確認事項を書く\n担当（本人）：${MEMBER_EMAIL}\n日付：2026-11-02\n元Problem：レビュー待ちが長かった`;
+  await page.unroute("**/*");
+  const content = `行動：レビュー依頼へ確認事項を書く\n担当（本人）：E2E Chat\n日付：2026-11-02\n元Problem：レビュー待ちが長かった`;
   await expect.poll(() => prisma.note.count({ where: { retrospectiveId: retroId, kind: "TRY", content } })).toBe(1);
+  const savedNote = await prisma.note.findFirstOrThrow({ where: { retrospectiveId: retroId, kind: "TRY", content } });
+  expect(savedNote.content).not.toContain(MEMBER_EMAIL);
   await page.reload();
-  await expect(page.getByText(content, { exact: true })).toBeVisible();
+  await expect(page.locator(`[data-note-id="${savedNote.id}"]`)).toContainText("レビュー依頼へ確認事項を書く");
+  await expect(page.locator(`[data-note-id="${savedNote.id}"]`)).toContainText("担当（本人）：E2E Chat");
+  await expect(page.locator(`[data-note-id="${savedNote.id}"]`)).toContainText("日付：2026-11-02");
+  await expect(page.locator(`[data-note-id="${savedNote.id}"]`)).toContainText("元Problem：レビュー待ちが長かった");
   await page.screenshot({ path: "e2e/__screens__/confirmed-try-reloaded.png", fullPage: true });
 });
 
