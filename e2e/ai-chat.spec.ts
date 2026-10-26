@@ -124,6 +124,8 @@ test("本人のProblemから確認したアクションをTryに保存し再表�
   const records = await prisma.note.findMany({ where: { retrospectiveId: retroId, kind: "TRY", content: { startsWith: `行動：${action}` } } });
   expect(records).toHaveLength(1);
   expect(records[0].authorId).toBe(member.id);
+  expect(records[0].content).toBe(`行動：${action}\n担当：E2E Chat（本人）\n日付：2026-11-03\n元Problem：レビュー待ちが長かった`);
+  // 再読込前にServer Actionの再検証でTryへ表示されることを確認する。
   const saved = page.locator('[data-lane="TRY"] [data-note-id]').filter({ hasText: `行動：${action}` });
   await expect(saved).toHaveCount(1);
   for (const text of ["E2E Chat（本人）", "2026-11-03", "元Problem：レビュー待ちが長かった"]) {
@@ -148,15 +150,19 @@ test("確認カードを開いた後に所属を失った本人の保存を拒�
   await page.getByLabel("自分がする行動").fill(action);
   await page.getByLabel("実行する日付").fill("2026-11-03");
   const member = await prisma.user.findUniqueOrThrow({ where: { email: MEMBER_EMAIL } });
-  await prisma.membership.deleteMany({ where: { teamId, userId: member.id } });
+  const membership = await prisma.membership.delete({
+    where: { userId_teamId: { teamId, userId: member.id } },
+  });
   try {
     await page.getByRole("button", { name: "確認してTryに保存" }).click();
     await expect(page.getByRole("alert")).toContainText("保存できませんでした");
+    await expect(page.getByRole("status")).toHaveCount(0);
     await expect(page.getByLabel("自分がする行動")).toHaveValue(action);
     await expect(page.getByLabel("実行する日付")).toHaveValue("2026-11-03");
     expect(await prisma.note.count({ where: { retrospectiveId: retroId, content: { contains: action } } })).toBe(0);
   } finally {
-    await prisma.membership.create({ data: { teamId, userId: member.id } });
+    await prisma.membership.create({ data: membership });
+    expect(await prisma.membership.findUniqueOrThrow({ where: { id: membership.id } })).toEqual(membership);
   }
 });
 
