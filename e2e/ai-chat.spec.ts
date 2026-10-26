@@ -54,6 +54,112 @@ function retroUrl() {
   return `/teams/${teamId}/retros/${retroId}`;
 }
 
+// 基準版にも存在する操作のみ。基準版ではこのテスト名を指定して実行する。
+// 提案版で生成した同名画像は操作前の証拠であり、基準版の証拠とは区別する。
+test("アクション確認前の共通シナリオを撮影する", async ({ page }) => {
+  test.setTimeout(150_000);
+  await loginViaMagicLink(page, MEMBER_EMAIL);
+  await page.goto(retroUrl());
+  await page.getByLabel("自分のProblemから相談する").selectOption({ label: "レビュー待ちが長かった" });
+  await page.getByRole("button", { name: "相談文の下書きに追加" }).click();
+  await page.locator("[data-chat-send]").click();
+  await expect.poll(() => assistantReplyReady(page), { timeout: 45_000 }).toBe(true);
+  await expect(page.locator("[data-chat-input]")).toBeEnabled();
+  await page.screenshot({ path: "e2e/__screens__/action-confirmation-before.png", fullPage: true });
+});
+
+test("本人のProblemから確認したアクションをTryに保存し再表示する", async ({ page }) => {
+  test.setTimeout(150_000);
+  const action = "レビュー依頼時に確認観点を書く";
+  await prisma.note.deleteMany({ where: { retrospectiveId: retroId, kind: "TRY", content: { startsWith: `行動：${action}` } } });
+  await loginViaMagicLink(page, MEMBER_EMAIL);
+  await page.goto(retroUrl());
+  const choice = page.getByLabel("自分のProblemから相談する");
+  await expect(choice.locator("option")).toHaveText(["Problemを選択", "レビュー待ちが長かった"]);
+  await choice.selectOption({ label: "レビュー待ちが長かった" });
+  await page.getByRole("button", { name: "相談文の下書きに追加" }).click();
+  await page.locator("[data-chat-send]").click();
+  await expect.poll(() => assistantReplyReady(page), { timeout: 45_000 }).toBe(true);
+  await expect(page.locator("[data-chat-input]")).toBeEnabled();
+  await page.getByRole("button", { name: "自分のアクションを確認", exact: true }).click();
+  const field = page.getByLabel("自分がする行動");
+  const date = page.getByLabel("実行する日付");
+  const save = page.getByRole("button", { name: "確認してTryに保存" });
+  await expect(field).toHaveValue("");
+  await expect(date).toHaveValue("");
+  await expect(save).toBeDisabled();
+  await field.fill(action);
+  await expect(save).toBeDisabled();
+  await date.fill("2026-11-02");
+  await date.fill("2026-11-03");
+  expect(await prisma.note.count({ where: { retrospectiveId: retroId, content: { startsWith: `行動：${action}` } } })).toBe(0);
+
+  // 通信失敗後も本人が確認した入力を保持する。
+  await page.route("**/*", async (route) => {
+    if (route.request().headers()["next-action"]) await route.abort("failed");
+    else await route.continue();
+  });
+  await save.click();
+  await expect(page.getByRole("alert")).toContainText("保存できませんでした");
+  await expect(field).toHaveValue(action);
+  await expect(date).toHaveValue("2026-11-03");
+  await page.unroute("**/*");
+
+  // Server Actionを保留し、連打中に二つ目のリクエストが出ないことを確認。
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let saves = 0;
+  await page.route("**/*", async (route) => {
+    if (route.request().headers()["next-action"]) { saves++; await gate; }
+    await route.continue();
+  });
+  try {
+    await save.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+    await expect(page.getByRole("button", { name: "保存中…" })).toBeDisabled();
+    await expect(choice).toBeDisabled();
+  } finally { release(); }
+  await expect(page.getByRole("status")).toContainText("Tryに保存しました");
+  expect(saves).toBe(1);
+  const member = await prisma.user.findUniqueOrThrow({ where: { email: MEMBER_EMAIL } });
+  const records = await prisma.note.findMany({ where: { retrospectiveId: retroId, kind: "TRY", content: { startsWith: `行動：${action}` } } });
+  expect(records).toHaveLength(1);
+  expect(records[0].authorId).toBe(member.id);
+  const saved = page.locator('[data-lane="TRY"] [data-note-id]').filter({ hasText: `行動：${action}` });
+  await expect(saved).toHaveCount(1);
+  for (const text of ["E2E Chat（本人）", "2026-11-03", "元Problem：レビュー待ちが長かった"]) {
+    await expect(saved).toContainText(text);
+  }
+  await page.screenshot({ path: "e2e/__screens__/action-confirmation-after.png", fullPage: true });
+  await page.reload();
+  await expect(saved).toHaveCount(1);
+  for (const text of [action, "E2E Chat（本人）", "2026-11-03", "元Problem：レビュー待ちが長かった"]) {
+    await expect(saved).toContainText(text);
+  }
+  await page.screenshot({ path: "e2e/__screens__/action-confirmation-reloaded.png", fullPage: true });
+});
+
+test("確認カードを開いた後に所属を失った本人の保存を拒否する", async ({ page }) => {
+  await loginViaMagicLink(page, MEMBER_EMAIL);
+  await page.goto(retroUrl());
+  await page.getByLabel("自分のProblemから相談する").selectOption({ label: "レビュー待ちが長かった" });
+  await page.getByRole("button", { name: "相談文の下書きに追加" }).click();
+  await page.getByRole("button", { name: "自分のアクションを確認", exact: true }).click();
+  const action = "所属喪失時の保存拒否を確認する架空行動";
+  await page.getByLabel("自分がする行動").fill(action);
+  await page.getByLabel("実行する日付").fill("2026-11-03");
+  const member = await prisma.user.findUniqueOrThrow({ where: { email: MEMBER_EMAIL } });
+  await prisma.membership.deleteMany({ where: { teamId, userId: member.id } });
+  try {
+    await page.getByRole("button", { name: "確認してTryに保存" }).click();
+    await expect(page.getByRole("alert")).toContainText("保存できませんでした");
+    await expect(page.getByLabel("自分がする行動")).toHaveValue(action);
+    await expect(page.getByLabel("実行する日付")).toHaveValue("2026-11-03");
+    expect(await prisma.note.count({ where: { retrospectiveId: retroId, content: { contains: action } } })).toBe(0);
+  } finally {
+    await prisma.membership.create({ data: { teamId, userId: member.id } });
+  }
+});
+
 // 提案版の操作前を撮影する。旧版の画面証拠は提供済みのai-chat.png。
 test("Problem相談の操作前画面を撮影する", async ({ page }) => {
   await loginViaMagicLink(page, MEMBER_EMAIL);
