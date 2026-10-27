@@ -77,13 +77,14 @@ export function AiChat({ teamId, retroId, ownProblems = [] }: {
     if (!trimmed || busy || sending.current) return;
     sending.current = true;
     const id = failedId ?? generateId();
+    // Keep the exact draft for recovery; preserve the existing trimmed payload.
     pending.current = { id, text };
     setFailedId(null);
     setInput("");
     // Replacing the failed user turn also discards its incomplete response.
     const request = failedId
-      ? sendMessage({ text, messageId: failedId })
-      : sendMessage({ id, role: "user", parts: [{ type: "text", text }] });
+      ? sendMessage({ text: trimmed, messageId: failedId })
+      : sendMessage({ id, role: "user", parts: [{ type: "text", text: trimmed }] });
     void request.catch(restoreDraft).finally(() => { sending.current = false; });
   }
 
@@ -182,7 +183,7 @@ export function AiChat({ teamId, retroId, ownProblems = [] }: {
       </div>
 
       {failedId ? (
-        <p role="alert" className="text-sm">
+        <p role="alert" data-chat-error className="text-sm">
           AIの応答を完了できませんでした。相談文を入力欄に戻しました。内容を確認・編集して「送信」を押してください。自動では再送しません。
         </p>
       ) : null}

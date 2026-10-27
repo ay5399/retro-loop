@@ -62,6 +62,9 @@ for (const failure of ["503", "stream", "disconnect"] as const) {
     await page.goto(retroUrl());
     const input = page.locator("[data-chat-input]");
     const send = page.locator("[data-chat-send]");
+    // Next's route announcer also has role=alert in an open shadow root.
+    const error = page.locator("[data-chat-error]");
+    await expect(error).toHaveCount(0);
     const chatEndpoint = new URL("/api/chat", page.url()).href;
     const mockResponse = {
       status: 200,
@@ -116,22 +119,25 @@ for (const failure of ["503", "stream", "disconnect"] as const) {
       }
     });
     if (failure === "503") await page.screenshot({ path: "e2e/__screens__/chat-failure-recovery-ready.png", fullPage: true });
+    const initialRequest = page.waitForRequest((request) => request.url() === chatEndpoint && request.method() === "POST");
     await send.click();
+    expect((await initialRequest).postDataJSON().messages.at(-1).parts).toContainEqual({ type: "text", text: draft.trim() });
     await expect(input).toBeEnabled();
-    await expect(page.getByRole("alert")).toContainText("自動では再送しません");
+    await expect(error).toHaveCount(1);
+    await expect(error).toContainText("自動では再送しません");
     await expect(input).toHaveValue(draft);
     await expect(page.locator("[data-ai-chat]")).not.toContainText("private failure details");
     if (failure !== "503") await expect(page.getByText("未完了の応答です。再送すると置き換わります。")).toBeVisible();
     await expect(page.locator("[data-ai-chat] li.justify-start").first()).toHaveText(previousReply);
     expect(requests).toBe(1);
     if (failure === "503") await page.screenshot({ path: "e2e/__screens__/chat-failure-recovery-restored.png", fullPage: true });
-    const edited = `${draft}\nまず自分で待ち時間を調べたいです。`;
+    const edited = `${draft}\nまず自分で待ち時間を調べたいです。\n  `;
     await input.fill(edited);
     expect(requests).toBe(1);
     if (failure === "503") {
       // A second failure must restore the latest edit, not the original draft.
       await send.click();
-      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(error).toBeVisible();
       await expect(input).toBeEnabled();
       await expect(input).toHaveValue(edited);
       await expect(page.locator("[data-ai-chat] li.justify-end")).toHaveCount(2);
@@ -144,7 +150,7 @@ for (const failure of ["503", "stream", "disconnect"] as const) {
       expect(payload.teamId).toBe(teamId);
       expect(payload.retroId).toBe(retroId);
       expect(payload.messages.filter((message: { role: string }) => message.role === "user")).toHaveLength(2);
-      expect(payload.messages.at(-1).parts).toContainEqual({ type: "text", text: edited });
+      expect(payload.messages.at(-1).parts).toContainEqual({ type: "text", text: edited.trim() });
       expect(JSON.stringify(payload.messages)).not.toContain("途中までの架空応答");
       await expect(send).toBeDisabled();
       await expect(input).toBeDisabled();
@@ -152,7 +158,7 @@ for (const failure of ["503", "stream", "disconnect"] as const) {
       release();
     }
     await expect(input).toBeEnabled({ timeout: 45_000 });
-    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(error).toHaveCount(0);
     await expect(input).toHaveValue("");
     await expect(page.locator("[data-ai-chat] li.justify-end")).toHaveCount(2);
     await expect(page.locator("[data-ai-chat] li.justify-end").last()).toHaveText(edited.trim());
