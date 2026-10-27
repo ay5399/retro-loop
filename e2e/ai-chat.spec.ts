@@ -92,6 +92,8 @@ for (const failure of ["503", "stream", "disconnect"] as const) {
     const draft = `  ${await input.inputValue()}\nまだ日付は決めていません。\n  `;
     await input.fill(draft);
     let requests = 0;
+    let releaseSecondFailure!: () => void;
+    const secondFailureGate = new Promise<void>((resolve) => { releaseSecondFailure = resolve; });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     // Intercept only the existing app's endpoint; never forward to an external AI.
@@ -99,6 +101,7 @@ for (const failure of ["503", "stream", "disconnect"] as const) {
       requests++;
       if (requests === 1 || (failure === "503" && requests === 2)) {
         if (failure === "503") {
+          if (requests === 2) await secondFailureGate;
           await route.fulfill({ status: 503, body: "private failure details" });
         } else {
           const chunks = [
@@ -137,7 +140,13 @@ for (const failure of ["503", "stream", "disconnect"] as const) {
     if (failure === "503") {
       // A second failure must restore the latest edit, not the original draft.
       await send.click();
-      await expect(error).toBeVisible();
+      try {
+        await expect(error).toHaveCount(0);
+        await expect(input).toBeDisabled();
+      } finally {
+        releaseSecondFailure();
+      }
+      await expect(error).toHaveCount(1);
       await expect(input).toBeEnabled();
       await expect(input).toHaveValue(edited);
       await expect(page.locator("[data-ai-chat] li.justify-end")).toHaveCount(2);

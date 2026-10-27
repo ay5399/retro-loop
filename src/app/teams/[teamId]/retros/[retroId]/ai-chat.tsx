@@ -61,7 +61,7 @@ export function AiChat({ teamId, retroId, ownProblems = [] }: {
     }),
     onError: restoreDraft,
     onFinish: ({ isAbort, isDisconnect, isError, finishReason }) => {
-      if (isAbort || isDisconnect || isError || finishReason === "error" || finishReason === "interrupted") {
+      if (isAbort || isDisconnect || isError || finishReason === "error") {
         restoreDraft();
       } else {
         pending.current = null;
@@ -183,7 +183,7 @@ export function AiChat({ teamId, retroId, ownProblems = [] }: {
       </div>
 
       {failedId ? (
-        <p role="alert" data-chat-error className="text-sm">
+        <p role="alert" data-chat-error className="text-sm text-red-700">
           AIの応答を完了できませんでした。相談文を入力欄に戻しました。内容を確認・編集して「送信」を押してください。自動では再送しません。
         </p>
       ) : null}
