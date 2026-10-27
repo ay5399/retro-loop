@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
-import { loginViaMagicLink } from "./helpers";
+import { loginAsDev, loginViaMagicLink } from "./helpers";
 
 // バックログ D1「ふりかえり画面に併設したAIチャットアシスタント」の実ブラウザ検証。
 // - チャットも LLM_PROVIDER=mock に従う。通常E2Eから実APIは呼び出さない。
@@ -52,6 +52,115 @@ test.afterAll(async () => {
 
 function retroUrl() {
   return `/teams/${teamId}/retros/${retroId}`;
+}
+
+for (const failure of ["503", "stream", "disconnect"] as const) {
+  test(`相談失敗から編集して再送できる (${failure})`, async ({ page }) => {
+    test.setTimeout(150_000);
+    // Existing dummy-only development login: no magic-link file/token read.
+    await loginAsDev(page, MEMBER_EMAIL);
+    await page.goto(retroUrl());
+    const input = page.locator("[data-chat-input]");
+    const send = page.locator("[data-chat-send]");
+    const chatEndpoint = new URL("/api/chat", page.url()).href;
+    const mockResponse = {
+      status: 200,
+      headers: { "content-type": "text/event-stream", "x-vercel-ai-ui-message-stream": "v1" },
+      body: [
+        { type: "start" },
+        { type: "text-start", id: "answer" },
+        { type: "text-delta", id: "answer", delta: "架空の完了応答です。本人の回答を待ちます。" },
+        { type: "text-end", id: "answer" },
+        { type: "finish" },
+      ].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+    };
+    // Both completed exchanges are synthetic; no request reaches an AI server.
+    await page.route(chatEndpoint, (route) => route.fulfill(mockResponse));
+    // Keep a completed exchange to verify recovery preserves earlier context.
+    await input.fill("前の相談です");
+    await send.click();
+    await expect(input).toBeEnabled({ timeout: 45_000 });
+    await expect.poll(() => assistantReplyReady(page)).toBe(true);
+    const previousReply = await page.locator("[data-ai-chat] li.justify-start").first().innerText();
+    await page.unroute(chatEndpoint);
+
+    await page.getByLabel("自分のProblemから相談する").selectOption({ label: "レビュー待ちが長かった" });
+    await page.getByRole("button", { name: "相談文の下書きに追加" }).click();
+    const draft = `  ${await input.inputValue()}\nまだ日付は決めていません。\n  `;
+    await input.fill(draft);
+    let requests = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    // Intercept only the existing app's endpoint; never forward to an external AI.
+    await page.route(chatEndpoint, async (route) => {
+      requests++;
+      if (requests === 1 || (failure === "503" && requests === 2)) {
+        if (failure === "503") {
+          await route.fulfill({ status: 503, body: "private failure details" });
+        } else {
+          const chunks = [
+            { type: "start", messageId: "incomplete-answer" },
+            { type: "text-start", id: "text-1" },
+            { type: "text-delta", id: "text-1", delta: "途中までの架空応答" },
+            ...(failure === "stream" ? [{ type: "error", errorText: "private failure details" }] : []),
+          ];
+          await route.fulfill({
+            status: 200,
+            headers: { "content-type": "text/event-stream", "x-vercel-ai-ui-message-stream": "v1" },
+            body: chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+          });
+        }
+      } else {
+        await gate;
+        await route.fulfill(mockResponse);
+      }
+    });
+    if (failure === "503") await page.screenshot({ path: "e2e/__screens__/chat-failure-recovery-ready.png", fullPage: true });
+    await send.click();
+    await expect(input).toBeEnabled();
+    await expect(page.getByRole("alert")).toContainText("自動では再送しません");
+    await expect(input).toHaveValue(draft);
+    await expect(page.locator("[data-ai-chat]")).not.toContainText("private failure details");
+    if (failure !== "503") await expect(page.getByText("未完了の応答です。再送すると置き換わります。")).toBeVisible();
+    await expect(page.locator("[data-ai-chat] li.justify-start").first()).toHaveText(previousReply);
+    expect(requests).toBe(1);
+    if (failure === "503") await page.screenshot({ path: "e2e/__screens__/chat-failure-recovery-restored.png", fullPage: true });
+    const edited = `${draft}\nまず自分で待ち時間を調べたいです。`;
+    await input.fill(edited);
+    expect(requests).toBe(1);
+    if (failure === "503") {
+      // A second failure must restore the latest edit, not the original draft.
+      await send.click();
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(input).toBeEnabled();
+      await expect(input).toHaveValue(edited);
+      await expect(page.locator("[data-ai-chat] li.justify-end")).toHaveCount(2);
+      expect(requests).toBe(2);
+    }
+    const sentRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/chat" && request.method() === "POST");
+    await send.click();
+    try {
+      const payload = (await sentRequest).postDataJSON();
+      expect(payload.teamId).toBe(teamId);
+      expect(payload.retroId).toBe(retroId);
+      expect(payload.messages.filter((message: { role: string }) => message.role === "user")).toHaveLength(2);
+      expect(payload.messages.at(-1).parts).toContainEqual({ type: "text", text: edited });
+      expect(JSON.stringify(payload.messages)).not.toContain("途中までの架空応答");
+      await expect(send).toBeDisabled();
+      await expect(input).toBeDisabled();
+    } finally {
+      release();
+    }
+    await expect(input).toBeEnabled({ timeout: 45_000 });
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(input).toHaveValue("");
+    await expect(page.locator("[data-ai-chat] li.justify-end")).toHaveCount(2);
+    await expect(page.locator("[data-ai-chat] li.justify-end").last()).toHaveText(edited.trim());
+    await expect(page.locator("[data-ai-chat] li.justify-start")).toHaveCount(2);
+    await expect(page.locator("[data-ai-chat] li.justify-start").first()).toHaveText(previousReply);
+    await expect(page.getByText("未完了の応答です。再送すると置き換わります。")).toHaveCount(0);
+    expect(requests).toBe(failure === "503" ? 3 : 2);
+  });
 }
 
 // 提案版の操作前を撮影する。旧版の画面証拠は提供済みのai-chat.png。
