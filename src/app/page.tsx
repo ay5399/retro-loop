@@ -1,9 +1,12 @@
 import Link from "next/link";
 import { auth, signOut } from "@/auth";
 import { LoopThread, Wordmark } from "@/components/loop";
+import { externalServiceEnabled } from "@/lib/service-policy";
 
 export default async function Home() {
   const session = await auth();
+  // 本番でログインメールを止めている間は、完了できないログインへ誘導しない（開発環境は開発ログインを使える）
+  const loginAvailable = process.env.NODE_ENV !== "production" || externalServiceEnabled("email");
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -26,11 +29,11 @@ export default async function Home() {
               </button>
             </form>
           </div>
-        ) : (
+        ) : loginAvailable ? (
           <Link href="/signin" className="btn btn-ghost">
             ログイン
           </Link>
-        )}
+        ) : null}
       </header>
 
       {/* ヒーロー：主役は「AIの問い返し」そのもの */}
@@ -43,21 +46,30 @@ export default async function Home() {
             <span className="text-iris">本当に効いてる？</span>
           </h1>
           <p className="max-w-md text-base leading-relaxed text-muted">
-            RetroLoop は付箋を整理するだけのAIじゃない。前回のアクションが効いたかを
-            <span className="text-ink">問い返し</span>、改善が根付くまで
-            <span className="text-ink">追いかける</span>。ふりかえりの、閉じるループ。
+            RetroLoop は付箋を整理するだけのAIじゃない。「気をつける」で終わりそうな改善案に
+            <span className="text-ink">問い返し</span>、自分が次にやる
+            <span className="text-ink">具体的な行動</span>を決めるところまで手伝う。
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-2">
             {session?.user ? (
               <Link href="/teams" className="btn btn-primary">
                 チームへ進む →
               </Link>
+            ) : loginAvailable ? (
+              <>
+                <Link href="/signin" className="btn btn-primary">
+                  はじめる →
+                </Link>
+                <span className="text-sm text-muted">メールでログインするだけ</span>
+              </>
             ) : (
-              <Link href="/signin" className="btn btn-primary">
-                はじめる →
-              </Link>
+              <>
+                <a href="https://github.com/ay5399/retro-loop" className="btn btn-primary">
+                  GitHubで見る →
+                </a>
+                <span className="text-sm text-muted">開発中のため、公開環境でのログインは停止しています</span>
+              </>
             )}
-            <span className="text-sm text-muted">メールでログインするだけ</span>
           </div>
         </div>
 
@@ -67,7 +79,9 @@ export default async function Home() {
             <LoopThread size={300} className="drop-shadow-sm" />
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <p className="max-w-[8rem] text-center font-display text-sm font-medium leading-snug text-muted">
-                前回のアクションを、次で問い返す
+                曖昧な改善案を、
+                <br />
+                具体的な一歩に
               </p>
             </div>
           </div>
@@ -79,15 +93,15 @@ export default async function Home() {
         {[
           {
             n: "問い返す",
-            d: "「その再発防止、形骸化してない?」と先輩スクラムマスターのように聞き返す。",
+            d: "「気をつける」だけの改善案に、「具体的に何をする？」と先輩スクラムマスターのように聞き返す。",
           },
           {
-            n: "自動で判定",
-            d: "前回のアクションが効いたかを付箋から推し量る。分からなければ、あなたに尋ねる。",
+            n: "前回と比べる",
+            d: "過去のふりかえりの Try や Problem を今回と見比べる。その後の状況が分からなければ、あなたに尋ねる。",
           },
           {
-            n: "ループを閉じる",
-            d: "効かなかった改善を次のふりかえりへ。根付くまで追い続ける。",
+            n: "自分で決めて残す",
+            d: "実行する行動と日付は自分で入力する。内容を確認してから、Try 付箋として保存する。",
           },
         ].map((f, i) => (
           <div key={f.n} className="card p-5">

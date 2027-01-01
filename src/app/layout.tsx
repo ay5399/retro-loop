@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "RetroLoop — 問い返すAIふりかえり",
   description:
-    "整理じゃない。問い返して、改善が根付くまで追う。AIふりかえりツール RetroLoop。",
+    "付箋の整理で終わらせない。問い返して、改善案を具体的な行動にするAIふりかえりツール RetroLoop。",
 };
 
 export default function RootLayout({
