@@ -6,6 +6,8 @@
 
 ## ADR-001: 技術スタック（2026-07-04 確定）
 
+> LLM の選定は [ADR-003](#adr-003-llm-は-gemini-api-を使う2026-07-05) で変更した。以下の Claude API に関する記述は当初の決定。
+
 ### 決定
 バックエンドを **自前 Postgres + ORM で組む案（案B）** を採用する。
 
@@ -50,3 +52,18 @@ Prisma を **6 系（6.19.x）に固定**する（`prisma` / `@prisma/client` �
 ### 影響
 - `schema.prisma` は従来どおり `datasource db { url = env("DATABASE_URL") }` で記述。
 - `DATABASE_URL` は `.env` に設定（未設定だと `prisma validate` が env 未検出エラーを出すが、これは想定内）。
+
+---
+
+## ADR-003: LLM は Gemini API を使う（2026-07-05）
+
+### 決定
+LLM を Anthropic Claude API から **Google Gemini API（Google AI Studio の無料枠）** に変更する。既定モデルは `gemini-2.5-flash`。
+
+### 背景と理由
+- 個人開発の費用を抑えるため、**無料枠を使える** Gemini API を選んだ。
+
+### 影響
+- JSON を生成する処理は `src/lib/llm/` の共通インターフェース経由で呼び出す。別の LLM を使う場合は、プロバイダの実装を追加して `LLM_PROVIDER` で切り替える。現在の実装は Gemini とテスト用のモックのみ。
+- AI チャット（`src/app/api/chat/route.ts`）は Vercel AI SDK から Gemini を直接指定している。別の LLM に変える場合は、こちらの変更も必要。
+- 意図しない課金を防ぐため、実際の API は `ALLOW_LIVE_LLM=true` のときだけ呼び出す。公開環境では無効にしている。
